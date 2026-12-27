@@ -1,7 +1,7 @@
 import { Whispr } from "@cripty2001/whispr";
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
-import { createHash, timingSafeEqual } from "crypto";
+import { timingSafeEqual } from "crypto";
 import isEqualWith from "lodash/isEqualWith.js";
 
 export type JSONEncodable = number | string | boolean | JSONEncodable[] | null | { [key: string]: JSONEncodable };
@@ -437,34 +437,30 @@ export function timesafeEqual(a: string, b: string): boolean {
 }
 
 
-const DIGEST_PREFIX = 'sha256.base64url.';
-export async function buildDigest(data: string | Uint8Array<ArrayBuffer>): Promise<string> {
-    const encoded = typeof data === "string" ?
-        new TextEncoder().encode(data) :
-        data;
+/**
+ * @see https://www.rfc-editor.org/rfc/rfc6920
+ */
+export async function buildNiUri(data: string | Uint8Array<ArrayBuffer>): Promise<string> {
+    const encoded = typeof data === "string"
+        ? new TextEncoder().encode(data)
+        : data;
 
-    const hash = await globalThis.crypto.subtle.digest("SHA-256", encoded);
+    const hash = await globalThis.crypto.subtle.digest(
+        "SHA-256", encoded
+    );
+
     const b64url = new Uint8Array(hash).toBase64({
         alphabet: "base64url",
         omitPadding: true,
     });
-    return `${DIGEST_PREFIX}${b64url}`;
 
+    return `ni:///sha-256;${b64url}`;
 }
 
-export async function checkDigest(data: string | Uint8Array<ArrayBuffer>, digest: string): Promise<boolean> {
-    if (!digest.startsWith(DIGEST_PREFIX))
-        throw new Error(`The digest was not generated with digest() function.`)
-
-    const dataDigest = await buildDigest(data);
-    return timesafeEqual(dataDigest, digest);
-}
-
-export async function enforceDigest(data: string | Uint8Array<ArrayBuffer>, digest: string): Promise<void> {
-    if (!(await checkDigest(data, digest)))
-        throw new Error(`The digest does not match the data.`)
-}
-
-export function isDigest(digest: string): boolean {
-    return digest.startsWith(DIGEST_PREFIX) && digest.length === DIGEST_PREFIX.length + 43;
+/**
+ * @see https://www.rfc-editor.org/rfc/rfc6920
+ */
+export async function checkNiUri(uri: string, data: string | Uint8Array<ArrayBuffer>): Promise<boolean> {
+    const computed = await buildNiUri(data);
+    return timesafeEqual(computed, uri);
 }
