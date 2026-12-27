@@ -1,12 +1,14 @@
+import { type Static, type TSchema, Type, type TypeBoxTypeProvider, TypeBoxValidatorCompiler } from '@fastify/type-provider-typebox';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
-import { type Static, type TSchema, type TypeBoxTypeProvider, Type } from '@fastify/type-provider-typebox';
-import path from 'path';
 import { readdir } from 'fs/promises';
 import { createRemoteJWKSet, errors, type JWTPayload, jwtVerify, type RemoteJWKSet } from 'jose';
+import path from 'path';
+import { type StaticDecode } from 'typebox';
+import { Compile } from 'typebox/compile';
 
-import cors from '@fastify/cors'
+import cors from '@fastify/cors';
 
-export { Type }
+export { Type };
 
 export type AppserverAutoloaderModule<TInput extends TSchema, TOutput extends TSchema> = {
     inputSchema: TInput;
@@ -180,6 +182,27 @@ export class Appserver {
         };
         const appserver = new Appserver(rpcBase, authConfig);
 
+        appserver.fastify.setValidatorCompiler(context => {
+            if (context.httpPart !== 'body')
+                return TypeBoxValidatorCompiler(context);
+
+            const compiled = Compile(context.schema as TSchema);
+
+            return value => {
+                try {
+                    return {
+                        value: compiled.Decode(value),
+                    };
+                } catch (error) {
+                    return {
+                        error: error instanceof Error
+                            ? error
+                            : new Error('Invalid request body'),
+                    };
+                }
+            };
+        });
+
         appserver.fastify.setErrorHandler(
             appserver.handleError
                 .bind(appserver)
@@ -220,7 +243,10 @@ export class Appserver {
             input: TInput;
             output: TOutput;
         },
-        handler: (data: Static<TInput>, user: AppserverUser) => Promise<Static<TOutput>>,
+        handler: (
+            data: StaticDecode<TInput>,
+            user: AppserverUser
+        ) => Promise<Static<TOutput>>,
     ): void {
         const routeSchema: {
             body: TSchema;
@@ -242,7 +268,11 @@ export class Appserver {
                     this.authConfig,
                     request.headers.authorization
                 );
-                return handler(request.body as Static<TInput>, user);
+
+                return handler(
+                    request.body as StaticDecode<TInput>,
+                    user
+                );
             },
         );
     }
@@ -353,3 +383,30 @@ export class AppserverUserHandledError<T extends TSchema = Record<string, never>
     }
 }
 
+
+export const AppserverBase64Schema = ({
+    minSize = 0,
+    maxSize,
+}: {
+    minSize?: number;
+    maxSize: number;
+}) => Type.Codec(
+    Type.String({
+        minLength: Math.ceil(minSize * 4 / 3),
+        maxLength: 4 * Math.ceil(maxSize / 3),
+        contentEncoding: 'base64',
+    })
+)
+    .Decode(value => {
+        const buffer = Buffer.from(value, 'base64');
+        if (buffer.length < minSize || buffer.length > maxSize)
+            throw new Error('Invalid decoded Base64 length');
+
+        return buffer;
+    })
+    .Encode(value => {
+        if (value.length < minSize || value.length > maxSize)
+            throw new Error('Invalid binary length');
+
+        return value.toString('base64');
+    });
