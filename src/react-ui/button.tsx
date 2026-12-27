@@ -40,7 +40,7 @@ export default function Button({ onClick, children, className, onError, loader }
     return (
         <>
             <div className="flex flex-col h-full w-full gap-2">
-                <div
+                <button
                     onClick={handleClick}
                     className={className}
                     style={{
@@ -55,7 +55,7 @@ export default function Button({ onClick, children, className, onError, loader }
                         Loader :
                         children
                     }
-                </div>
+                </button>
                 {error && <div style={{
                     color: '#ef4444'
                 }}>{error}</div>}
