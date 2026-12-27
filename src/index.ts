@@ -436,6 +436,16 @@ export function timesafeEqual(a: string, b: string): boolean {
     return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
+export function timeadd(duration: Temporal.DurationLike, to: Date | Temporal.Instant = Temporal.Now.instant()): Date {
+    const base = to instanceof Temporal.Instant ?
+        to :
+        to.toTemporalInstant();
+
+    return new Date(base
+        .add(duration).
+        epochMilliseconds
+    );
+}
 
 /**
  * @see https://www.rfc-editor.org/rfc/rfc6920
