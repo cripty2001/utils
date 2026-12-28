@@ -1,3 +1,4 @@
+import cors from '@fastify/cors';
 import { type Static, type TSchema, Type, type TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { readdir } from 'fs/promises';
@@ -57,7 +58,12 @@ export class Appserver {
         this.audience = audience;
     }
 
-    public static async create(audience: string, issuerUrl: string, rpcBase: string = '/exec') {
+    public static async create(
+        audience: string,
+        issuerUrl: string,
+        corsOptions?: { origins?: string[] },
+        rpcBase: string = '/exec'
+    ) {
         const { jwks, issuer } = await this.resolveAuth(issuerUrl);
         const appserver = new Appserver(rpcBase, jwks, issuer, audience);
 
@@ -73,6 +79,11 @@ export class Appserver {
                 done(null, body);
             },
         );
+
+        await appserver.fastify.register(cors, {
+            origin: corsOptions?.origins ?? [],
+            maxAge: 60,
+        });
 
         appserver.fastify.decorateRequest('user', null);
 
