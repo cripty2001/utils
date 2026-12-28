@@ -3,7 +3,7 @@ import { useState } from "react";
 
 
 export type ButtonProps = {
-    onClick: () => unknown | Promise<unknown>
+    onClick: <T>() => void | T | Promise<void> | Promise<T>;
     children: React.ReactElement
     className?: string
     onError?: (error: unknown) => void
