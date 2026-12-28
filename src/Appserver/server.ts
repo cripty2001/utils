@@ -18,12 +18,21 @@ declare module 'fastify' {
     }
 }
 
+export type AppserverHealthcheck = () => Promise<string | undefined>;
+export class AppserverHealtcheckError extends Error {
+    constructor(message: string) {
+        super(message);
+    }
+}
+
 export class Appserver {
     public readonly fastify = Fastify({ logger: true })
         .withTypeProvider<TypeBoxTypeProvider>();
     private readonly jwks: RemoteJWKSet;
     private readonly issuer: string;
     private readonly audience: string;
+
+    private healtchecks: AppserverHealthcheck[] = [];
 
     private static async resolveAuth(baseUrl: string): Promise<{ jwks: RemoteJWKSet, issuer: string }> {
         const res = await fetch(`${baseUrl}/.well-known/openid-configuration`);
@@ -87,6 +96,28 @@ export class Appserver {
 
         appserver.fastify.decorateRequest('user', null);
 
+        appserver.fastify.get('/health', async (_request, reply) => {
+            try {
+                for (const cb of appserver.healtchecks) {
+                    const result = await cb();
+
+                    if (result !== undefined)
+                        throw new AppserverHealtcheckError(result);
+                }
+            }
+            catch (error) {
+                reply
+                    .status(500)
+                    .send({
+                        error: (error instanceof AppserverHealtcheckError) ? error.message : 'Internal server error',
+                    });
+            }
+
+            reply
+                .status(200)
+                .send('ok');
+        });
+
         return appserver;
     }
 
@@ -95,6 +126,15 @@ export class Appserver {
             port,
             host: '0.0.0.0'
         });
+    }
+
+    /**
+     * Register a healthcheck callback.
+     * @param cb - A callback that contain an healtcheck to run. Return a string or throw an AppserverHealtcheckError if you want to display an error message. Return undefined if the healthcheck is successful. Any other error will fail the healtcheck with a generic error message.
+     * @remarks This function can be called multiple times. All registered healtcheck will be run every time the /health endpoint is hit. If even a single one of them fail, health will return a 500 status code.
+     */
+    public registerHealth(cb: AppserverHealthcheck): void {
+        this.healtchecks.push(cb);
     }
 
     public registerRpc<
