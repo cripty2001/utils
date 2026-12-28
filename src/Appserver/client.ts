@@ -12,6 +12,7 @@ export type AppserverData =
 export type ExecOnError = Record<string, (payload: AppserverData) => Promise<void>>;
 
 export type Exec = <I extends AppserverData, O extends AppserverData>(
+  resource: string,
   action: string,
   data: I,
   onError?: ExecOnError,
