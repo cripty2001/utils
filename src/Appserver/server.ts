@@ -59,9 +59,7 @@ export class Appserver {
         };
     }
 
-    private readonly rpcBase: string;
-    private constructor(rpcBase: string, jwks: RemoteJWKSet, issuer: string, audience: string) {
-        this.rpcBase = rpcBase;
+    private constructor(jwks: RemoteJWKSet, issuer: string, audience: string) {
         this.jwks = jwks;
         this.issuer = issuer;
         this.audience = audience;
@@ -71,10 +69,9 @@ export class Appserver {
         audience: string,
         issuerUrl: string,
         corsOptions?: { origins?: string[] },
-        rpcBase: string = '/exec'
     ) {
         const { jwks, issuer } = await this.resolveAuth(issuerUrl);
-        const appserver = new Appserver(rpcBase, jwks, issuer, audience);
+        const appserver = new Appserver(jwks, issuer, audience);
 
         appserver.fastify.setErrorHandler(
             appserver.handleError
@@ -159,7 +156,7 @@ export class Appserver {
         };
 
         this.fastify.post(
-            `${this.rpcBase}/${route.replace(/^\/+/, '')}`,
+            `/exec/${route.replace(/^\/+/, '')}`,
             {
                 preHandler: [
                     this.parseAuth()

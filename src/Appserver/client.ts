@@ -1,4 +1,3 @@
-import { Whispr } from "@cripty2001/whispr";
 import PQueue from "p-queue";
 
 export type AppserverData =
@@ -58,31 +57,48 @@ export class UnknownApiError extends ApiError {
 }
 
 export default class AppserverClient {
-  private readonly apiUrl: string;
-  private readonly token: Whispr<string | null>;
+
+  private tokens: Map<string, string> = new Map();
   public readonly setToken: (token: string | null) => void;
 
-  public loggedIn: Whispr<boolean>;
-  constructor(apiUrl: string) {
-    this.apiUrl = apiUrl;
-    [this.token, this.setToken] = Whispr.create<string | null>(null);
 
-    this.loggedIn = this.token.transform(token => token !== null);
+  private login: (resource: string) => Promise<string>;
+  private logout: (resource: string) => void;
+
+  constructor(login: (resource: string) => Promise<string>, logout: (resource: string) => void) {
+    this.login = login;
+    this.logout = logout;
+
   }
 
   public async exec<O extends AppserverData, I extends AppserverData = AppserverData>(
+    resource: string,
     action: string,
     data: I,
     onError?: ExecOnError,
     priority?: number,
   ): Promise<O> {
+
+    const token = await (async () => {
+      if (!this.tokens.has(resource)) {
+        const token = await this.login(resource);
+        this.tokens.set(resource, token);
+      }
+
+      return this.tokens.get(resource);
+    })();
+
+    if (!token)
+      throw new AuthApiError(true);
+
+
     const res = await queue.add(
       async () =>
-        fetch(`${this.apiUrl}/exec/${action.startsWith('/') ? action.slice(1) : action}`, {
+        fetch(`${resource}/exec/${action.startsWith('/') ? action.slice(1) : action}`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "Authorization": `Bearer ${this.token.value}`,
+            "Authorization": `Bearer ${token}`,
           },
           body: JSON.stringify(data)
         }),
@@ -92,7 +108,8 @@ export default class AppserverClient {
     )
 
     if (res.status === 401) {
-      this.setToken(null);
+      this.logout(resource);
+      this.tokens.delete(resource);
       throw new AuthApiError(true);
     }
 
