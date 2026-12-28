@@ -437,17 +437,20 @@ export function timesafeEqual(a: string, b: string): boolean {
 }
 
 export function timeadd(duration: { seconds?: number, minutes?: number, hours?: number, days?: number }, to: Date | Temporal.Instant = Temporal.Now.instant()): Date {
-    const amount_s = 0 +
-        (duration.seconds ?? 0) +
-        (duration.minutes ?? 0 * 60) +
-        (duration.hours ?? 0 * 3600) +
-        (duration.days ?? 0 * 86400);
+    const s = duration.seconds ?? 0;
+    const m = duration.minutes ?? 0;
+    const h = duration.hours ?? 0;
+    const d = duration.days ?? 0;
+
+    const sum_h = d * 24 + h;
+    const sum_m = sum_h * 60 + m;
+    const sum_s = sum_m * 60 + s;
 
     const base = to instanceof Temporal.Instant ?
         to :
         to.toTemporalInstant();
 
-    return new Date(base.epochMilliseconds + amount_s * 1000);
+    return new Date(base.epochMilliseconds + sum_s * 1000);
 }
 
 /**
