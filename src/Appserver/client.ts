@@ -57,10 +57,7 @@ export class UnknownApiError extends ApiError {
 }
 
 export default class AppserverClient {
-
   private tokens: Map<string, string> = new Map();
-  public readonly setToken: (token: string | null) => void;
-
 
   private login: (resource: string) => Promise<string>;
   private logout: (resource: string) => void;
