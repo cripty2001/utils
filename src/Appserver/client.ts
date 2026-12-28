@@ -1,5 +1,5 @@
-import PQueue from "p-queue";
 import { Whispr } from "@cripty2001/whispr";
+import PQueue from "p-queue";
 
 export type AppserverData =
   number |
@@ -33,7 +33,7 @@ export class AuthApiError extends ApiError {
 export class ValidationApiError extends ApiError {
   data: AppserverData;
   constructor(data: AppserverData) {
-    super();
+    super("Malformed Request Input");
     this.data = data;
   }
 }
