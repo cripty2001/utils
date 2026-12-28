@@ -59,13 +59,12 @@ export class UnknownApiError extends ApiError {
 export default class AppserverClient {
   private tokens: Map<string, string> = new Map();
 
-  private login: (resource: string) => Promise<string>;
+  private login: (resource: string) => Promise<string | null | undefined>;
   private logout: (resource: string) => void;
 
-  constructor(login: (resource: string) => Promise<string>, logout: (resource: string) => void) {
+  constructor(login: (resource: string) => Promise<string | null | undefined>, logout: (resource: string) => void) {
     this.login = login;
     this.logout = logout;
-
   }
 
   public async exec<O extends AppserverData, I extends AppserverData = AppserverData>(
@@ -79,6 +78,9 @@ export default class AppserverClient {
     const token = await (async () => {
       if (!this.tokens.has(resource)) {
         const token = await this.login(resource);
+        if (!token)
+          throw new AuthApiError(true);
+
         this.tokens.set(resource, token);
       }
 
