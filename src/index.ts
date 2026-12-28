@@ -436,15 +436,18 @@ export function timesafeEqual(a: string, b: string): boolean {
     return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
-export function timeadd(duration: Temporal.DurationLike, to: Date | Temporal.Instant = Temporal.Now.instant()): Date {
+export function timeadd(duration: { seconds?: number, minutes?: number, hours?: number, days?: number }, to: Date | Temporal.Instant = Temporal.Now.instant()): Date {
+    const amount_s = 0 +
+        (duration.seconds ?? 0) +
+        (duration.minutes ?? 0 * 60) +
+        (duration.hours ?? 0 * 3600) +
+        (duration.days ?? 0 * 86400);
+
     const base = to instanceof Temporal.Instant ?
         to :
         to.toTemporalInstant();
 
-    return new Date(base
-        .add(duration).
-        epochMilliseconds
-    );
+    return new Date(base.epochMilliseconds + amount_s * 1000);
 }
 
 /**
