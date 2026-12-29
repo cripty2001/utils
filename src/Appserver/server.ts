@@ -1,10 +1,10 @@
 import cors from '@fastify/cors';
 import { type Static, type TSchema, Type, type TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
-import { Value } from '@sinclair/typebox/value';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { readdir } from 'fs/promises';
-import { decodeProtectedHeader, errors, JWK, type JWTPayload, jwtVerify } from 'jose';
+import { decodeProtectedHeader, JWK, jwtVerify } from 'jose';
 import path from 'path';
+import { Compile } from 'typebox/schema';
 
 export const API_CALL_TYP = 'vnd.cloud.iosigno.api-call+jwt';
 
@@ -13,12 +13,6 @@ export { Type };
 export type AppserverUser = {
     id: string,
     enforce: (scope: string) => void
-}
-
-declare module 'fastify' {
-    interface FastifyRequest {
-        user: AppserverUser | null;
-    }
 }
 
 export type AppserverHealthcheck = () => Promise<string | undefined>;
@@ -36,37 +30,29 @@ export class Appserver {
     private readonly audience: string;
     private healtchecks: AppserverHealthcheck[] = [];
 
-    // private static async resolveAuth(baseUrl: string): Promise<{ jwks: RemoteJWKSet, issuer: string }> {
-    //     const res = await fetch(`${baseUrl}/.well-known/openid-configuration`);
-    //     if (!res.ok)
-    //         throw new Error(`OIDC discovery failed: ${res.status}`);
-
-    //     const config = await res.json() as {
-    //         jwks_uri?: string,
-    //         issuer?: string
-    //     };
-    //     if (!config?.jwks_uri)
-    //         throw new Error('OIDC discovery failed: jwks_uri not found');
-    //     if (!config.issuer)
-    //         throw new Error('OIDC discovery failed: issuer not found');
-
-    //     const jwksUrl = config.jwks_uri;
-    //     const issuer = config.issuer;
-
-    //     const jwks = createRemoteJWKSet(new URL(jwksUrl))
-
-    //     return {
-    //         jwks,
-    //         issuer
-    //     };
-    // }
-
     private constructor(
         getUser: (kid: string) => Promise<{ sub: string, key: JWK, scopes: string[] } | null>,
         audience: string
     ) {
         this.getUser = getUser;
         this.audience = audience;
+
+        this.fastify.setErrorHandler(
+            Appserver.errorHandler.bind(this)
+        );
+
+        this.fastify.addContentTypeParser(
+            'application/octet-stream',
+            { parseAs: 'buffer', bodyLimit: 64 * 1024 * 1024 },
+            (_req, body, done) => done(null, body)
+        );
+        this.fastify.addContentTypeParser(
+            'application/jose',
+            { parseAs: 'string' },
+            (_request, body, done) => done(null, body),
+        );
+
+        this.fastify.get('/health', this.routeHealtcheck.bind(this));
     }
 
     public static async create(
@@ -76,46 +62,9 @@ export class Appserver {
     ) {
         const appserver = new Appserver(getUser, audience);
 
-        appserver.fastify.setErrorHandler(
-            appserver.handleError
-                .bind(appserver)
-        );
-
-        appserver.fastify.addContentTypeParser(
-            'application/octet-stream',
-            { parseAs: 'buffer', bodyLimit: 64 * 1024 * 1024 },
-            (_req, body, done) => {
-                done(null, body);
-            },
-        );
-
         await appserver.fastify.register(cors, {
             origin: corsOptions.origins,
             maxAge: 60,
-        });
-
-        appserver.fastify.decorateRequest('user', null);
-
-        appserver.fastify.get('/health', async (_request, reply) => {
-            try {
-                for (const cb of appserver.healtchecks) {
-                    const result = await cb();
-
-                    if (result !== undefined)
-                        throw new AppserverHealtcheckError(result);
-                }
-            }
-            catch (error) {
-                reply
-                    .status(500)
-                    .send({
-                        error: (error instanceof AppserverHealtcheckError) ? error.message : 'Internal server error',
-                    });
-            }
-
-            reply
-                .status(200)
-                .send('ok');
         });
 
         return appserver;
@@ -126,6 +75,28 @@ export class Appserver {
             port,
             host: '0.0.0.0'
         });
+    }
+
+    private async routeHealtcheck(request: FastifyRequest, reply: FastifyReply) {
+        try {
+            for (const cb of this.healtchecks) {
+                const result = await cb();
+
+                if (result !== undefined)
+                    throw new AppserverHealtcheckError(result);
+            }
+        }
+        catch (error) {
+            reply
+                .status(500)
+                .send({
+                    error: (error instanceof AppserverHealtcheckError) ? error.message : 'Internal server error',
+                });
+        }
+
+        reply
+            .status(200)
+            .send('ok');
     }
 
     /**
@@ -145,30 +116,47 @@ export class Appserver {
         schema: {
             input: TInput;
             output: TOutput;
+            maxSize: number;
         },
         handler: (data: Static<TInput>, user: AppserverUser) => Promise<Static<TOutput>>,
     ): void {
-        const routeSchema: {
-            body: TSchema;
-            response: { 200: TSchema };
-        } = {
-            body: schema.input,
-            response: {
-                200: schema.output,
+        if (!route.match(/^([a-z0-9]+\/)*[a-z0-9]+$/))
+            throw new Error(`Invalid route "${route}" — all segments must be lowercase alphanumeric and separated by a slash`);
+
+        const validator = Compile(
+            Type.Object({
+                aud: Type.Literal(this.audience),
+                iat: Type.Number(),
+                exp: Type.Optional(Type.Number()),
+                action: Type.Literal(route),
+                input: Type.Unsafe<Static<TInput>>(schema.input),
+                jti: Type.String(),
+            })
+        )
+
+        this.fastify.post<{
+            Body: string;
+            Reply: {
+                200: unknown;
+            };
+        }>(
+            `/exec/${route}`,
+            {
+                bodyLimit: schema.maxSize,
+                schema: {
+                    body: Type.String({
+                        minLength: 1,
+                        maxLength: schema.maxSize,
+                    }),
+                    response: {
+                        200: schema.output,
+                    },
+                },
             },
-        };
-
-        this.fastify.post(
-            `/exec/${route.replace(/^\/+/, '')}`,
-            { schema: routeSchema },
-            async (request) => {
-                if (!request.body || typeof request.body !== 'string')
-                    throw new AppserverUserHandledError('INVALID_REQUEST_BODY', 'Request body must be a JWS string', {});
-                const body = request.body;
-
+            async (request, reply) => {
                 const user = await (async () => {
-                    const header = decodeProtectedHeader(body);
-                    if (!header?.kid)
+                    const header = decodeProtectedHeader(request.body);
+                    if (!header?.kid || typeof header.kid !== 'string')
                         throw new AppserverUserHandledError('INVALID_REQUEST_KID_MISSING', 'Missing kid in JWS header', {});
 
                     const user = await this.getUser(header.kid);
@@ -190,89 +178,29 @@ export class Appserver {
                     },
                 );
 
-                if (!Value.Check(schema.input, unsafePayload)) {
-                    const errors = [...Value.Errors(
-                        ATTESTATION_PAYLOAD_SCHEMA,
-                        unsafePayload,
-                    )];
+                if (!validator.Check(unsafePayload)) {
+                    const [, errors] = validator.Errors(unsafePayload);
+                    const e = errors[0];
 
-                    // Handle or log errors here.
-                    throw new Error('Invalid attestation payload');
+                    throw new AppserverValidationHandledError(e.instancePath, e.message);
                 }
 
-                return handler(request.body as Static<TInput>, {
+                const result = await handler(unsafePayload.input as Static<TInput>, {
                     id: user.sub,
                     enforce: (scope: string) => {
                         if (!user.scopes.includes(scope))
                             throw new AppserverAuthHandledError('MISSING_SCOPE', `Your access token does not contain the required scope "${scope}".`, false);
                     }
                 });
+
+                await reply
+                    .code(200)
+                    .send(result);
             },
         );
     }
 
-    private parseAuth() {
-        return async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
-            const token = request.headers.authorization;
-            if (!token || !token.startsWith('Bearer '))
-                throw new AppserverAuthHandledError('HEADER_MISSING', 'Missing or invalid authorization header', true);
-
-            type Payload = JWTPayload & { scope?: string };
-            const payload = await (async () => {
-                try {
-                    const { payload } = await jwtVerify<Payload>(token.slice(7), this.jwks, {
-                        issuer: this.issuer,
-                        audience: this.audience,
-                        requiredClaims: ['sub'],
-                    });
-
-                    return payload;
-                } catch (err) {
-                    if (err instanceof errors.JWTExpired)
-                        throw new AppserverAuthHandledError('TOKEN_EXPIRED', 'Access token has expired.', true);
-                    if (
-                        err instanceof errors.JWTInvalid
-                        || err instanceof errors.JWTClaimValidationFailed
-                        || err instanceof errors.JWSSignatureVerificationFailed
-                        || err instanceof errors.JWSInvalid
-                        || err instanceof errors.JWKSNoMatchingKey
-                        || err instanceof errors.JOSEAlgNotAllowed
-                    )
-                        throw new AppserverAuthHandledError('TOKEN_INVALID', 'Access token is invalid', true);
-                    if (err instanceof errors.JWKSTimeout || err instanceof errors.JWKSInvalid)
-                        throw new Error(
-                            'Failed to verify the access token against the identity provider JWKS.',
-                            { cause: err },
-                        );
-                    if (err instanceof Error)
-                        throw err;
-
-                    throw new Error('Unexpected failure while verifying the access token.', {
-                        cause: err
-                    });
-                }
-            })();
-
-            const scopes = payload.scope?.split(' ') ?? [];
-
-            if (!payload.sub)
-                throw new Error('JOSE assert failed, sub is missing despite being required');
-
-            request.user = {
-                id: payload.sub,
-                enforce: (scope: string) => {
-                    const prefixed = scope.startsWith(`${this.audience}/`) ?
-                        scope :
-                        `${this.audience}/${scope}`;
-
-                    if (!scopes.includes(prefixed))
-                        throw new AppserverAuthHandledError('MISSING_SCOPE', `Your access token does not contain the required scope "${scope}".`, false);
-                }
-            };
-        };
-    }
-
-    private handleError(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+    private static errorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
         if (error.validation)
             return reply
                 .code(422)
@@ -369,6 +297,15 @@ export class AppserverAuthHandledError extends AppserverHandledError {
 export class AppserverUserHandledError<T extends TSchema = Record<string, never>> extends AppserverHandledError<T> {
     constructor(code: string, message: string, details: T) {
         super(code, message, 400, details ?? {});
+    }
+}
+
+export class AppserverValidationHandledError extends AppserverHandledError<{ path: string, message: string }> {
+    constructor(path: string, message: string) {
+        super('VALIDATION_ERROR', `Failed validating request body @ ${path}: ${message}`, 422, {
+            path: path,
+            message: message,
+        });
     }
 }
 
