@@ -1,9 +1,12 @@
 import cors from '@fastify/cors';
 import { type Static, type TSchema, Type, type TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import { Value } from '@sinclair/typebox/value';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { readdir } from 'fs/promises';
-import { createRemoteJWKSet, errors, type JWTPayload, jwtVerify, type RemoteJWKSet } from 'jose';
+import { decodeProtectedHeader, errors, JWK, type JWTPayload, jwtVerify } from 'jose';
 import path from 'path';
+
+export const API_CALL_TYP = 'vnd.cloud.iosigno.api-call+jwt';
 
 export { Type };
 
@@ -28,50 +31,50 @@ export class AppserverHealtcheckError extends Error {
 export class Appserver {
     public readonly fastify = Fastify({ logger: true })
         .withTypeProvider<TypeBoxTypeProvider>();
-    private readonly jwks: RemoteJWKSet;
-    private readonly issuer: string;
-    private readonly audience: string;
 
+    private readonly getUser: (kid: string) => Promise<{ sub: string, scopes: string[], key: JWK } | null>;
+    private readonly audience: string;
     private healtchecks: AppserverHealthcheck[] = [];
 
-    private static async resolveAuth(baseUrl: string): Promise<{ jwks: RemoteJWKSet, issuer: string }> {
-        const res = await fetch(`${baseUrl}/.well-known/openid-configuration`);
-        if (!res.ok)
-            throw new Error(`OIDC discovery failed: ${res.status}`);
+    // private static async resolveAuth(baseUrl: string): Promise<{ jwks: RemoteJWKSet, issuer: string }> {
+    //     const res = await fetch(`${baseUrl}/.well-known/openid-configuration`);
+    //     if (!res.ok)
+    //         throw new Error(`OIDC discovery failed: ${res.status}`);
 
-        const config = await res.json() as {
-            jwks_uri?: string,
-            issuer?: string
-        };
-        if (!config?.jwks_uri)
-            throw new Error('OIDC discovery failed: jwks_uri not found');
-        if (!config.issuer)
-            throw new Error('OIDC discovery failed: issuer not found');
+    //     const config = await res.json() as {
+    //         jwks_uri?: string,
+    //         issuer?: string
+    //     };
+    //     if (!config?.jwks_uri)
+    //         throw new Error('OIDC discovery failed: jwks_uri not found');
+    //     if (!config.issuer)
+    //         throw new Error('OIDC discovery failed: issuer not found');
 
-        const jwksUrl = config.jwks_uri;
-        const issuer = config.issuer;
+    //     const jwksUrl = config.jwks_uri;
+    //     const issuer = config.issuer;
 
-        const jwks = createRemoteJWKSet(new URL(jwksUrl))
+    //     const jwks = createRemoteJWKSet(new URL(jwksUrl))
 
-        return {
-            jwks,
-            issuer
-        };
-    }
+    //     return {
+    //         jwks,
+    //         issuer
+    //     };
+    // }
 
-    private constructor(jwks: RemoteJWKSet, issuer: string, audience: string) {
-        this.jwks = jwks;
-        this.issuer = issuer;
+    private constructor(
+        getUser: (kid: string) => Promise<{ sub: string, key: JWK, scopes: string[] } | null>,
+        audience: string
+    ) {
+        this.getUser = getUser;
         this.audience = audience;
     }
 
     public static async create(
+        getUser: (kid: string) => Promise<{ sub: string, key: JWK, scopes: string[] } | null>,
         audience: string,
-        issuerUrl: string,
-        corsOptions?: { origins?: string[] },
+        corsOptions: { origins: string[] },
     ) {
-        const { jwks, issuer } = await this.resolveAuth(issuerUrl);
-        const appserver = new Appserver(jwks, issuer, audience);
+        const appserver = new Appserver(getUser, audience);
 
         appserver.fastify.setErrorHandler(
             appserver.handleError
@@ -87,7 +90,7 @@ export class Appserver {
         );
 
         await appserver.fastify.register(cors, {
-            origin: corsOptions?.origins ?? [],
+            origin: corsOptions.origins,
             maxAge: 60,
         });
 
@@ -157,15 +160,53 @@ export class Appserver {
 
         this.fastify.post(
             `/exec/${route.replace(/^\/+/, '')}`,
-            {
-                preHandler: [
-                    this.parseAuth()
-                ],
-                schema: routeSchema,
-            },
+            { schema: routeSchema },
             async (request) => {
-                const user = request.user as AppserverUser;
-                return handler(request.body as Static<TInput>, user);
+                if (!request.body || typeof request.body !== 'string')
+                    throw new AppserverUserHandledError('INVALID_REQUEST_BODY', 'Request body must be a JWS string', {});
+                const body = request.body;
+
+                const user = await (async () => {
+                    const header = decodeProtectedHeader(body);
+                    if (!header?.kid)
+                        throw new AppserverUserHandledError('INVALID_REQUEST_KID_MISSING', 'Missing kid in JWS header', {});
+
+                    const user = await this.getUser(header.kid);
+                    if (user === null)
+                        throw new AppserverAuthHandledError('INVALID_REQUEST_KID_NOTFOUND', 'Kid not found in user database', false);
+
+                    return user;
+                })();
+
+                const { payload: unsafePayload } = await jwtVerify(
+                    request.body,
+                    user.key,
+                    {
+                        typ: API_CALL_TYP,
+                        algorithms: ['ES256'],
+                        audience: this.audience,
+                        requiredClaims: [],
+                        maxTokenAge: 30,
+                    },
+                );
+
+                if (!Value.Check(schema.input, unsafePayload)) {
+                    const errors = [...Value.Errors(
+                        ATTESTATION_PAYLOAD_SCHEMA,
+                        unsafePayload,
+                    )];
+
+                    // Handle or log errors here.
+                    throw new Error('Invalid attestation payload');
+                }
+
+                return handler(request.body as Static<TInput>, {
+                    id: user.sub,
+                    enforce: (scope: string) => {
+                        if (!user.scopes.includes(scope))
+                            throw new AppserverAuthHandledError('MISSING_SCOPE', `Your access token does not contain the required scope "${scope}".`, false);
+                    }
+                });
             },
         );
     }
