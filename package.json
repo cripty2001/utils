@@ -31,12 +31,16 @@
   "dependencies": {
     "@cripty2001/whispr": "^0.4.1",
     "@fastify/cors": "^11.3.1",
+    "cbor2": "^2.4.2",
+    "express": "^5.3.0",
+    "http-message-signatures": "^1.1.6",
     "lodash": "^4.17.21",
     "p-queue": "^10.0.0",
     "react-oidc-context": "^3.3.1",
     "typebox": "^1.4.13"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/lodash": "^4.17.21",
     "@types/node": "^24.13.3",
     "@types/react": "^19",
