@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export { Type } from "typebox";
+export { AppserverRpcConfig } from "./rcp.js";
 
 export type AppserverKeyModel = {
     sub: string;
