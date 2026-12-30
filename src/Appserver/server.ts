@@ -1,12 +1,11 @@
 import cors from '@fastify/cors';
-import { type Static, type TSchema, Type, type TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import { Type, type TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { readdir } from 'fs/promises';
-import { decodeProtectedHeader, JWK, jwtVerify } from 'jose';
+import { JWK } from 'jose';
 import path from 'path';
-import { Compile } from 'typebox/schema';
 
-export const API_CALL_TYP = 'vnd.cloud.iosigno.api-call+jwt';
+export const API_CALL_TYP = 'vnd.org-adigitalmaker.rpc+jws';
 
 export { Type };
 
@@ -108,97 +107,97 @@ export class Appserver {
         this.healtchecks.push(cb);
     }
 
-    public registerRpc<
-        TInput extends TSchema,
-        TOutput extends TSchema,
-    >(
-        route: string,
-        schema: {
-            input: TInput;
-            output: TOutput;
-            maxSize: number;
-        },
-        handler: (data: Static<TInput>, user: AppserverUser) => Promise<Static<TOutput>>,
-    ): void {
-        if (!route.match(/^([a-z0-9]+\/)*[a-z0-9]+$/))
-            throw new Error(`Invalid route "${route}" — all segments must be lowercase alphanumeric and separated by a slash`);
+    // public registerRpc<
+    //     TInput extends TSchema,
+    //     TOutput extends TSchema,
+    // >(
+    //     route: string,
+    //     schema: {
+    //         input: TInput;
+    //         output: TOutput;
+    //         maxSize: number;
+    //     },
+    //     handler: (data: Static<TInput>, user: AppserverUser) => Promise<Static<TOutput>>,
+    // ): void {
+    //     if (!route.match(/^([a-z0-9]+\/)*[a-z0-9]+$/))
+    //         throw new Error(`Invalid route "${route}" — all segments must be lowercase alphanumeric and separated by a slash`);
 
-        const validator = Compile(
-            Type.Object({
-                aud: Type.Literal(this.audience),
-                iat: Type.Number(),
-                exp: Type.Optional(Type.Number()),
-                action: Type.Literal(route),
-                input: Type.Unsafe<Static<TInput>>(schema.input),
-                jti: Type.String(),
-            })
-        )
+    //     const validator = Compile(
+    //         Type.Object({
+    //             aud: Type.Literal(this.audience),
+    //             iat: Type.Number(),
+    //             exp: Type.Optional(Type.Number()),
+    //             action: Type.Literal(route),
+    //             input: Type.Unsafe<Static<TInput>>(schema.input),
+    //             jti: Type.String(),
+    //         })
+    //     )
 
-        this.fastify.post<{
-            Body: string;
-            Reply: {
-                200: unknown;
-            };
-        }>(
-            `/exec/${route}`,
-            {
-                bodyLimit: schema.maxSize,
-                schema: {
-                    body: Type.String({
-                        minLength: 1,
-                        maxLength: schema.maxSize,
-                    }),
-                    response: {
-                        200: schema.output,
-                    },
-                },
-            },
-            async (request, reply) => {
-                const user = await (async () => {
-                    const header = decodeProtectedHeader(request.body);
-                    if (!header?.kid || typeof header.kid !== 'string')
-                        throw new AppserverUserHandledError('INVALID_REQUEST_KID_MISSING', 'Missing kid in JWS header', {});
+    //     // this.fastify.post<{
+    //     //     Body: string;
+    //     //     Reply: {
+    //     //         200: unknown;
+    //     //     };
+    //     // }>(
+    //     //     `/exec/${route}`,
+    //     //     {
+    //     //         bodyLimit: schema.maxSize,
+    //     //         schema: {
+    //     //             body: Type.String({
+    //     //                 minLength: 1,
+    //     //                 maxLength: schema.maxSize,
+    //     //             }),
+    //     //             response: {
+    //     //                 200: schema.output,
+    //     //             },
+    //     //         },
+    //     //     },
+    //     //     async (request, reply) => {
+    //     //         const user = await (async () => {
+    //     //             const header = decodeProtectedHeader(request.body);
+    //     //             if (!header?.kid || typeof header.kid !== 'string')
+    //     //                 throw new AppserverUserHandledError('INVALID_REQUEST_KID_MISSING', 'Missing kid in JWS header', {});
 
-                    const user = await this.getUser(header.kid);
-                    if (user === null)
-                        throw new AppserverAuthHandledError('INVALID_REQUEST_KID_NOTFOUND', 'Kid not found in user database', false);
+    //     //             const user = await this.getUser(header.kid);
+    //     //             if (user === null)
+    //     //                 throw new AppserverAuthHandledError('INVALID_REQUEST_KID_NOTFOUND', 'Kid not found in user database', false);
 
-                    return user;
-                })();
+    //     //             return user;
+    //     //         })();
 
-                const { payload: unsafePayload } = await jwtVerify(
-                    request.body,
-                    user.key,
-                    {
-                        typ: API_CALL_TYP,
-                        algorithms: ['ES256'],
-                        audience: this.audience,
-                        requiredClaims: [],
-                        maxTokenAge: 30,
-                    },
-                );
+    //     //         const { payload: unsafePayload } = await jwtVerify(
+    //     //             request.body,
+    //     //             user.key,
+    //     //             {
+    //     //                 typ: API_CALL_TYP,
+    //     //                 algorithms: ['ES256'],
+    //     //                 audience: this.audience,
+    //     //                 requiredClaims: [],
+    //     //                 maxTokenAge: 30,
+    //     //             },
+    //     //         );
 
-                if (!validator.Check(unsafePayload)) {
-                    const [, errors] = validator.Errors(unsafePayload);
-                    const e = errors[0];
+    //     //         if (!validator.Check(unsafePayload)) {
+    //     //             const [, errors] = validator.Errors(unsafePayload);
+    //     //             const e = errors[0];
 
-                    throw new AppserverValidationHandledError(e.instancePath, e.message);
-                }
+    //     //             throw new AppserverValidationHandledError(e.instancePath, e.message);
+    //     //         }
 
-                const result = await handler(unsafePayload.input as Static<TInput>, {
-                    id: user.sub,
-                    enforce: (scope: string) => {
-                        if (!user.scopes.includes(scope))
-                            throw new AppserverAuthHandledError('MISSING_SCOPE', `Your access token does not contain the required scope "${scope}".`, false);
-                    }
-                });
+    //     //         const result = await handler(unsafePayload.input as Static<TInput>, {
+    //     //             id: user.sub,
+    //     //             enforce: (scope: string) => {
+    //     //                 if (!user.scopes.includes(scope))
+    //     //                     throw new AppserverAuthHandledError('MISSING_SCOPE', `Your access token does not contain the required scope "${scope}".`, false);
+    //     //             }
+    //     //         });
 
-                await reply
-                    .code(200)
-                    .send(result);
-            },
-        );
-    }
+    //     //         await reply
+    //     //             .code(200)
+    //     //             .send(result);
+    //     //     },
+    //     // );
+    // }
 
     private static errorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
         if (error.validation)
@@ -274,64 +273,37 @@ export class Appserver {
     }
 }
 
-class AppserverHandledError<T extends TSchema = Record<string, never>> extends Error {
-    public readonly status: number;
-    public readonly code: string;
-    public readonly details: T;
+// class AppserverHandledError<T extends TSchema = Record<string, never>> extends Error {
+//     public readonly status: number;
+//     public readonly code: string;
+//     public readonly details: T;
 
-    constructor(code: string, message: string, status: number, details: T) {
-        super(message);
+//     constructor(code: string, message: string, status: number, details: T) {
+//         super(message);
 
-        this.status = status;
-        this.code = code;
-        this.details = details;
-    }
-}
+//         this.status = status;
+//         this.code = code;
+//         this.details = details;
+//     }
+// }
 
-export class AppserverAuthHandledError extends AppserverHandledError {
-    constructor(code: string, message: string, recoverable: boolean = false) {
-        super(code, message, recoverable ? 401 : 403, {});
-    }
-}
+// export class AppserverAuthHandledError extends AppserverHandledError {
+//     constructor(code: string, message: string, recoverable: boolean = false) {
+//         super(code, message, recoverable ? 401 : 403, {});
+//     }
+// }
 
-export class AppserverUserHandledError<T extends TSchema = Record<string, never>> extends AppserverHandledError<T> {
-    constructor(code: string, message: string, details: T) {
-        super(code, message, 400, details ?? {});
-    }
-}
+// export class AppserverUserHandledError<T extends TSchema = Record<string, never>> extends AppserverHandledError<T> {
+//     constructor(code: string, message: string, details: T) {
+//         super(code, message, 400, details ?? {});
+//     }
+// }
 
-export class AppserverValidationHandledError extends AppserverHandledError<{ path: string, message: string }> {
-    constructor(path: string, message: string) {
-        super('VALIDATION_ERROR', `Failed validating request body @ ${path}: ${message}`, 422, {
-            path: path,
-            message: message,
-        });
-    }
-}
-
-export const AppserverBase64Schema = ({
-    minSize = 0,
-    maxSize,
-}: {
-    minSize?: number;
-    maxSize: number;
-}) => Type.Codec(
-    Type.String({
-        minLength: Math.ceil(minSize * 4 / 3),
-        maxLength: 4 * Math.ceil(maxSize / 3),
-        contentEncoding: 'base64',
-    })
-)
-    .Decode(value => {
-        const buffer = Buffer.from(value, 'base64');
-        if (buffer.length < minSize || buffer.length > maxSize)
-            throw new Error('Invalid decoded Base64 length');
-
-        return buffer;
-    })
-    .Encode(value => {
-        if (value.length < minSize || value.length > maxSize)
-            throw new Error('Invalid binary length');
-
-        return value.toString('base64');
-    });
+// export class AppserverValidationHandledError extends AppserverHandledError<{ path: string, message: string }> {
+//     constructor(path: string, message: string) {
+//         super('VALIDATION_ERROR', `Failed validating request body @ ${path}: ${message}`, 422, {
+//             path: path,
+//             message: message,
+//         });
+//     }
+// }

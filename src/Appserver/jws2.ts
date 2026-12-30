@@ -1,20 +1,43 @@
 
-import { compactVerify, decodeProtectedHeader, JWK } from "jose";
-import Type, { Static, TObject, TProperties } from "typebox";
+import express, { type Express } from "express";
+import { calculateJwkThumbprint, compactVerify, EmbeddedJWK } from "jose";
+import Type, { Static, StaticDecode, TSchema } from "typebox";
 import { Compile, Validator } from "typebox/schema";
-import { timeadd } from "../index.js";
+import { enforceSchema, timeadd } from "../index.js";
 
-const MAX_SIGNATURE_AGE_S = 30;
+import { AppserverHandledError, AppserverValidationHandledError } from "./server/errors.js";
+
+export type AppserverKeyModel = {
+    thumbprint: string;
+    sub: string;
+    nbf: Date;
+    exp: Date;
+    permissions: string[];
+};
 
 const HeaderSchema = Type.Object({
     alg: Type.Literal("ES256"),
     typ: Type.Literal("vnd.org-adigitalmaker.rpc+jws"),
     cty: Type.Literal("application/json"),
 
-    crit: Type.Optional(Type.Array(Type.String())),
-    b64: Type.Optional(Type.Literal(true)),
+    crit: Type.Optional(
+        Type.Array(Type.String())
+    ),
+    b64: Type.Optional(
+        Type.Literal(true)
+    ),
+    jwk: Type.Optional(
+        Type.Any()
+    ),
 
-    kid: Type.String(),
+    iat: Type.Optional(
+        Type.Integer({
+            minimum: 0
+        })
+    ),
+    nbf: Type.Integer({
+        minimum: 0
+    }),
     exp: Type.Integer({
         minimum: 0
     }),
@@ -29,117 +52,275 @@ const HeaderSchema = Type.Object({
 });
 const HeaderValidator = Compile(HeaderSchema);
 
-type Key = {
+export type AppserverRpcHandler<I extends TSchema, O extends TSchema> = {
+    schema: {
+        input: I;
+        output: O;
+    };
+    handler: (payload: Static<I>, user: AppserverRpcUser | null) => Promise<Static<O>>;
+}
+
+export type AppserverRpcUser = {
     id: string;
-    uid: string;
-    jwk: JWK;
-    nbf: Date;
-    exp: Date;
-    permissions: string[] | null;
-};
-type User = {
-    id: string;
-    permissions: string[];
+    enforce(permission: string): Promise<void>;
 };
 
-async function getKey(
-    kid: string
-): Promise<Key | null> {
-    throw new Error("TODO: implement getUserKey");
-}
+export class Appserver {
+    private readonly getKey: (jwk_thumbprint: string) => Promise<AppserverKeyModel | null>;
+    private readonly enforceNonce: (nonce: string, expiration: Date) => Promise<void>;
+    public readonly dispatcher: AppserverRpcDispatcher = new AppserverRpcDispatcher();
 
-async function getUser(id: string): Promise<User | null> {
-    throw new Error("TODO: implement getUser");
-}
+    private readonly MAX_SIGNATURE_AGE_S: number;
+    private readonly BASE_URL: string;
 
-function enforceNonce(nonce: string, expiration: Date): Promise<void> {
-    throw new Error("Function not implemented.");
-}
+    private rpcHandlers: Map<string, {
+        handler: (payload: any, user: AppserverRpcUser | null) => Promise<unknown>
+    }> = new Map();
 
-function enforceSchema<T extends TProperties>(validator: Validator<TObject<T>>, value: unknown): Static<TObject<T>> {
-    if (!validator.Check(value)) {
-        const errors = [...validator.Errors(value)];
-        console.error(errors);
-        throw new Error("Invalid schema");
+    constructor(
+        getKey: (jwk_thumbprint: string) => Promise<AppserverKeyModel | null>,
+        enforceNonce: (nonce: string, expiration: Date) => Promise<void>,
+        MAX_SIGNATURE_AGE_S: number,
+        BASE_URL: string
+    ) {
+        this.getKey = getKey;
+        this.enforceNonce = enforceNonce;
+        this.MAX_SIGNATURE_AGE_S = MAX_SIGNATURE_AGE_S;
+        this.BASE_URL = BASE_URL;
     }
-    return value;
+
+    public async mountRpc(
+        app: Express,
+        base: URL
+    ): Promise<void> {
+        const pathname = base.pathname;
+        const origin = base.origin;
+        if (!origin)
+            throw new Error("Invalid base URL, must be a full qualified URL including the scheme");
+
+        app.post(
+            pathname,
+            (req, res, next) => {
+                if (!req.is('application/jose'))
+                    throw new AppserverHandledError("INVALID_CONTENTTYPE", "Expected application/jose", 415, req.url);
+
+                next();
+            },
+            express.raw({
+                type: 'application/jose',
+                limit: '100mb',
+                inflate: false
+            }),
+            async (req, res) => {
+                // Extracting body
+                const body = req.body.toString();
+                if (!body)
+                    throw new AppserverHandledError("INVALID_BODY", "Unparsable body", 400, req.url);
+
+                // Authenticating request
+                const { payload, user, url } = await this.authenticate(body);
+
+                //  Extracting action
+                if (!url.startsWith(base.toString()))
+                    throw new AppserverHandledError("INVALID_URL", "You are attempting contacting the wrong server", 404, url);
+                const action = url.slice(base.toString().length).replace(/^\//, '');
+
+                // Dispatching request
+                const result = await this.dispatcher.dispatch(action, payload, user);
+
+                // Returning result
+                res
+                    .status(200)
+                    .set('Content-Type', 'application/json')
+                    .json(result);
+            }
+        );
+    }
+
+    private async authenticate(jws: string): Promise<{ payload: any, user: AppserverRpcUser | null, url: string }> {
+        // Enforcing signature and security constraints
+        const { kid, payload, url } = await (async () => {
+            const { key, payload, protectedHeader: unsafeHeader } = await compactVerify(
+                jws,
+                EmbeddedJWK,
+                {
+                    algorithms: ["ES256"],
+                    crit: {
+                        nbf: true,
+                        exp: true,
+                        url: true,
+                        nonce: true,
+                        iat: true,
+                    }
+                }
+            );
+
+            const header = enforceSchema(
+                HeaderSchema,
+                unsafeHeader,
+                {
+                    validator: HeaderValidator,
+                    buildError: AppserverValidationHandledError.from
+                }
+            );
+
+            const now = Math.floor(Date.now() / 1000);
+            const { iat, nbf, exp } = header;
+
+            if (iat && iat > now)
+                throw new Error("Signature issued in the future");
+
+            if (exp < now)
+                throw new Error("Signature expired");
+            if (nbf > now)
+                throw new Error("Signature not yet valid");
+
+            if (exp - nbf > this.MAX_SIGNATURE_AGE_S)
+                throw new Error("Signature validity period too long");
+
+            await this.enforceNonce(header.nonce, timeadd({ seconds: this.MAX_SIGNATURE_AGE_S * 2 }))
+                .catch(() => {
+                    throw new Error("Nonce Replay Detected");
+                });
+
+            return {
+                url: header.url,
+                kid: await calculateJwkThumbprint(key),
+                payload,
+            };
+        })();
+
+        // Authenticating
+        const user = await (async () => {
+            const key = await this.getKey(kid);
+            if (!key)
+                return null;
+
+            if (key.nbf > new Date())
+                throw new Error("Key not yet valid");
+            if (key.exp < new Date())
+                throw new Error("Key expired");
+
+            return {
+                id: key.sub,
+                permissions: key.permissions,
+            };
+        })();
+
+        return {
+            payload,
+            url,
+            user: user && {
+                id: user.id,
+                enforce: async (permission) => {
+                    if (!user.permissions.includes(permission))
+                        throw new AppserverHandledError("MISSING_PERMISSION", "You don't have permission to perform this action", 403, url);
+                }
+            },
+        };
+    }
 }
 
-export async function authenticate(
-    jws: string
-): Promise<{
-    uid: string;
-    permissions: string[];
-    url: string;
-    payload: Uint8Array;
-}> {
-    const { kid, url, nonce } = (() => {
-        const parsed = enforceSchema(
-            HeaderValidator,
-            decodeProtectedHeader(jws)
-        );
+type AppserverRpcDispatcherHandler<I extends TSchema, O extends TSchema> = {
+    schema: {
+        input: I;
+        output: O;
+    };
+    validator: {
+        input: Validator<I>;
+        output: Validator<O>;
+    }
+    handler: (payload: StaticDecode<I>, user: AppserverRpcUser | null) => Promise<StaticDecode<O>>;
+}
 
-        const now = Math.floor(Date.now() / 1000);
-        if (parsed.exp < now)
-            throw new Error("Signature expired");
-        if (parsed.exp > now + MAX_SIGNATURE_AGE_S)
-            throw new Error("Expiration too far in the future");
+class AppserverRpcDispatcher {
+    public static sanitizeRoute(route: string): string {
+        const clean = route.replace(/^\//, '');
 
-        return {
-            kid: parsed.kid,
-            url: parsed.url,
-            nonce: parsed.nonce
-        };
-    })();
+        const ACTION_REGEX = /^([a-z0-9]+\/)*[a-z0-9]+$/;
+        if (!ACTION_REGEX.test(clean))
+            throw new Error(`Invalid rpc route "${route}" — all segments must be lowercase alphanumeric and separated by a slash`);
 
-    const { uid, permissions, jwk } = await (async () => {
-        const key = await getKey(kid);
-        if (!key)
-            throw new Error("Key not found");
+        return clean;
+    }
 
-        if (key.nbf > new Date())
-            throw new Error("Key not yet valid");
-        if (key.exp < new Date())
-            throw new Error("Key expired");
+    private rpcHandlers: Map<string, AppserverRpcDispatcherHandler<any, any>> = new Map();
 
-        const user = await getUser(key.uid);
-        if (!user)
-            throw new Error("User not found");
+    public async dispatch(action: string, payload: any, user: AppserverRpcUser | null): Promise<any> {
+        const h = this.rpcHandlers.get(action);
+        if (!h)
+            throw new AppserverHandledError("RPC_NOTFOUND", "Requested RCP endpoint is not registered", 404, action);
 
-        const keyPermissions = new Set(key.permissions ?? user.permissions);
-        const userPermissions = new Set(user.permissions);
-        const permissions = keyPermissions.intersection(userPermissions);
 
-        return {
-            uid: user.id,
-            permissions: Array.from(permissions),
-            jwk: key.jwk
-        };
-    })();
-
-    const { payload } = await compactVerify(
-        jws,
-        jwk,
-        {
-            algorithms: ["ES256"],
-            crit: {
-                iat: true,
-                url: true,
-                nonce: true,
-            }
-        }
-    );
-
-    await enforceNonce(nonce, timeadd({ seconds: MAX_SIGNATURE_AGE_S * 2 }))
-        .catch(() => {
-            throw new Error("Nonce Replay Detected");
+        const input = enforceSchema(h.schema.input, payload, {
+            validator: h.validator.input,
+            buildError: AppserverValidationHandledError.from
         });
 
-    return {
-        uid,
-        permissions,
-        url,
-        payload
-    };
-}
+        const unsafeOutput = await h.handler(input, user);
 
+        const output = enforceSchema(
+            h.schema.output,
+            unsafeOutput, {
+            validator: h.validator.output,
+            buildError: (e) => new Error(`Handler returned invalid output, (${JSON.stringify(e)})`)
+        }
+        );
+
+        return output;
+    }
+
+    public registerRpcAuth<
+        TInput extends TSchema,
+        TOutput extends TSchema,
+    >(
+        route: string,
+        schema: {
+            input: TInput;
+            output: TOutput;
+        },
+        handler: (data: StaticDecode<TInput>, user: AppserverRpcUser) => Promise<Static<TOutput>>,
+    ): void {
+        this.registerRpc(route, schema, (data, user) => {
+            if (!user)
+                throw new AppserverHandledError("UNAUTHORIZED", "Unauthorized", 401, route);
+
+            return handler(data, user);
+        });
+    }
+
+    public registerRpcAnon<
+        TInput extends TSchema,
+        TOutput extends TSchema,
+    >(
+        route: string,
+        schema: {
+            input: TInput;
+            output: TOutput;
+        },
+        handler: (data: StaticDecode<TInput>) => Promise<Static<TOutput>>,
+    ): void {
+        this.registerRpc(route, schema, (data) => handler(data));
+    }
+
+    private registerRpc<
+        TInput extends TSchema,
+        TOutput extends TSchema,
+    >(
+        route: string,
+        schema: {
+            input: TInput;
+            output: TOutput;
+        },
+        handler: (data: StaticDecode<TInput>, user: AppserverRpcUser | null) => Promise<Static<TOutput>>,
+    ): void {
+        this.rpcHandlers.set(AppserverRpcDispatcher.sanitizeRoute(route), {
+            schema,
+            validator: {
+                input: Compile(schema.input),
+                output: Compile(schema.output)
+            },
+            handler: handler,
+        });
+    }
+}

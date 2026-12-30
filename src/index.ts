@@ -1,8 +1,10 @@
 import { Whispr } from "@cripty2001/whispr";
-import type { Static, TSchema } from "@sinclair/typebox";
-import { Value } from "@sinclair/typebox/value";
 import { timingSafeEqual } from "crypto";
 import isEqualWith from "lodash/isEqualWith.js";
+import Type, { type Static, type StaticDecode, type TSchema } from "typebox";
+import { TLocalizedValidationError } from "typebox/error";
+import { Compile, Validator } from "typebox/schema";
+import { DecodeUnsafe } from "typebox/value";
 
 export type JSONEncodable = number | string | boolean | JSONEncodable[] | null | { [key: string]: JSONEncodable };
 
@@ -361,7 +363,8 @@ export function getEnvJson(key: string, defaultValue?: unknown, schema?: TSchema
         if (schema === undefined)
             return parsed;
 
-        return Value.Parse(schema, parsed);
+        const validator = Compile(schema);
+        return enforceSchema(validator, parsed);
     });
 }
 
@@ -480,3 +483,47 @@ export async function checkNiUri(uri: string, data: string | Uint8Array<ArrayBuf
     const computed = await buildNiUri(data);
     return timesafeEqual(computed, uri);
 }
+
+export function enforceSchema<S extends TSchema>(schema: S, value: unknown, opts?: {
+    validator?: Validator<S>,
+    buildError?: (errors: TLocalizedValidationError[]) => Error
+}): StaticDecode<S> {
+
+    const validator = opts?.validator ?? Compile(schema);
+    const buildError = opts?.buildError ?? (errors => new Error("Invalid schema"));
+
+    if (!validator.Check(value)) {
+        const [_, errors] = validator.Errors(value);
+        throw buildError(errors);
+    }
+
+    return DecodeUnsafe({}, schema, value) as StaticDecode<S>;
+}
+
+
+export const TypeboxB64Schema = ({
+    minSize = 0,
+    maxSize,
+}: {
+    minSize?: number;
+    maxSize: number;
+}) => Type.Codec(
+    Type.String({
+        minLength: Math.ceil(minSize * 4 / 3),
+        maxLength: 4 * Math.ceil(maxSize / 3),
+        contentEncoding: 'base64',
+    })
+)
+    .Decode(value => {
+        const buffer = Buffer.from(value, 'base64');
+        if (buffer.length < minSize || buffer.length > maxSize)
+            throw new Error('Invalid decoded Base64 length');
+
+        return buffer;
+    })
+    .Encode(value => {
+        if (value.length < minSize || value.length > maxSize)
+            throw new Error('Invalid binary length');
+
+        return value.toString('base64');
+    });
