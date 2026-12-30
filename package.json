@@ -93,9 +93,9 @@
       "require": "./dist/react/logger-display.js"
     },
     "./appserver/server": {
-      "import": "./dist/Appserver/server.js",
-      "types": "./dist/Appserver/server.d.ts",
-      "require": "./dist/Appserver/server.js"
+      "import": "./dist/Appserver/server/index.js",
+      "types": "./dist/Appserver/server/index.d.ts",
+      "require": "./dist/Appserver/server/index.js"
     },
     "./appserver/client": {
       "import": "./dist/Appserver/client.js",

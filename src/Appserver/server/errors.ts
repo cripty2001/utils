@@ -1,4 +1,4 @@
-import { type Express } from "express";
+import { ErrorRequestHandler, type Express } from "express";
 import { TSchema } from "typebox";
 import { TLocalizedValidationError } from "typebox/error";
 
@@ -47,7 +47,7 @@ export class AppserverValidationHandledError extends AppserverHandledError<{ pat
 }
 
 export function registerErrorHandler(app: Express) {
-    app.use((err, req, res, next) => {
+    const handler: ErrorRequestHandler = (err, req, res, next) => {
         if (err instanceof AppserverHandledError)
             return res
                 .status(err.status)
@@ -65,5 +65,6 @@ export function registerErrorHandler(app: Express) {
                 code: 'INTERNAL_ERROR',
                 message: 'Internal server error',
             });
-    });
+    }
+    app.use(handler);
 }
