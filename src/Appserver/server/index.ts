@@ -8,6 +8,8 @@ import { glob } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+export { Type } from "typebox";
+
 export type AppserverKeyModel = {
     sub: string;
     permissions: string[];
