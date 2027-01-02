@@ -102,7 +102,7 @@ export class Appserver {
                 const action = url.slice(urlPrefix.length).replace(/^\//, '');
 
                 // Dispatching request
-                const result = await this.rpc.dispatch(action, payload, user);
+                const result = await this.rpc.dispatch(action, payload, user, body);
 
                 // Returning result
                 res

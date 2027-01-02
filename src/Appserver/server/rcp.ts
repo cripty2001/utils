@@ -12,7 +12,11 @@ export type AppserverRpcHandler = {
         input: Validator;
         output: Validator;
     }
-    handler: (data: any, getUser: () => Promise<{ sub: string, enforce: (permission: string) => void }>) => Promise<any>;
+    handler: (
+        data: any,
+        getUser: () => Promise<{ sub: string, enforce: (permission: string) => void }>,
+        raw: string
+    ) => Promise<any>;
 }
 
 export type AppserverRpcConfig<I extends TSchema, O extends TSchema> = {
@@ -36,7 +40,7 @@ export class AppserverRpc {
 
     private rpcHandlers: Map<string, AppserverRpcHandler> = new Map();
 
-    public async dispatch(action: string, payload: any, user: { sub: string, permissions: string[] } | null): Promise<any> {
+    public async dispatch(action: string, payload: any, user: { sub: string, permissions: string[] } | null, raw: string): Promise<any> {
         const h = this.rpcHandlers.get(action);
         if (!h)
             throw new AppserverHandledError("RPC_NOTFOUND", "Requested RCP endpoint is not registered", 404, action);
@@ -63,7 +67,7 @@ export class AppserverRpc {
             }
         };
 
-        const unsafeOutput = await h.handler(input, getUser);
+        const unsafeOutput = await h.handler(input, getUser, raw);
 
         const output = enforceSchema(
             h.schema.output,
